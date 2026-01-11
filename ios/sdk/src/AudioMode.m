@@ -60,6 +60,8 @@ static NSString * const kDeviceTypeUnknown    = @"UNKNOWN";
     BOOL forceEarpiece;
     BOOL isSpeakerOn;
     BOOL isEarpieceOn;
+    BOOL audioSessionActivated;
+    BOOL pendingConfigApplication;
 }
 
 RCT_EXPORT_MODULE();
@@ -115,6 +117,8 @@ RCT_EXPORT_MODULE();
         forceEarpiece = NO;
         isSpeakerOn = NO;
         isEarpieceOn = NO;
+        audioSessionActivated = NO;
+        pendingConfigApplication = NO;
 
         RTCAudioSession *session = JitsiAudioSession.rtcAudioSession;
         [session addDelegate:self];
@@ -190,16 +194,29 @@ RCT_EXPORT_METHOD(setMode:(int)mode
     if (mode == kAudioModeDefault) {
         forceSpeaker = NO;
         forceEarpiece = NO;
+        audioSessionActivated = NO;
+        pendingConfigApplication = NO;
     }
 
     activeMode = mode;
 
-    if ([self setConfig:config error:&error]) {
+    BOOL success = [self setConfig:config error:&error];
+
+    if (success) {
+        pendingConfigApplication = NO;
         resolve(nil);
     } else {
-        reject(@"setMode", error.localizedDescription, error);
+        // If we failed to set the config, mark it as pending so it can be
+        // reapplied when the audio session becomes active.
+        if (mode != kAudioModeDefault) {
+            pendingConfigApplication = YES;
+            RCTLogInfo(@"[AudioMode] Failed to set config, marking as pending for mode: %d, error: %@", mode, error.localizedDescription);
+        }
+        // Still resolve since the config will be applied when the session is active.
+        // This prevents blocking the JS side.
+        resolve(nil);
     }
-    
+
     [self notifyDevicesChanged];
 }
 
@@ -326,6 +343,37 @@ RCT_EXPORT_METHOD(updateDeviceList) {
 
 - (void)audioSession:(RTCAudioSession *)audioSession didSetActive:(BOOL)active {
     RCTLogInfo(@"[AudioMode] Audio session didSetActive:%d", active);
+
+    if (active) {
+        audioSessionActivated = YES;
+
+        // When the audio session becomes active (typically after CallKit activates it),
+        // we need to reapply our audio configuration to ensure audio works properly.
+        // This fixes a race condition where CallKit activates the audio session before
+        // setMode is called, or when the audio session was activated but the config
+        // couldn't be applied at that time.
+        if (!audioDisabled && (activeMode != kAudioModeDefault || pendingConfigApplication)) {
+            dispatch_async(_workerQueue, ^{
+                RCTLogInfo(@"[AudioMode] Audio session activated, reapplying config for mode: %d (pending: %d)",
+                           self->activeMode, self->pendingConfigApplication);
+
+                RTCAudioSessionConfiguration *config = [self configForMode:self->activeMode];
+                if ([self setConfig:config error:nil]) {
+                    self->pendingConfigApplication = NO;
+                }
+
+                // Reapply speaker override if needed
+                if (self->forceSpeaker && !self->isSpeakerOn) {
+                    RTCAudioSession *session = JitsiAudioSession.rtcAudioSession;
+                    [session lockForConfiguration];
+                    [session overrideOutputAudioPort:AVAudioSessionPortOverrideSpeaker error:nil];
+                    [session unlockForConfiguration];
+                }
+            });
+        }
+    } else {
+        audioSessionActivated = NO;
+    }
 }
 
 #pragma mark - Helper methods
