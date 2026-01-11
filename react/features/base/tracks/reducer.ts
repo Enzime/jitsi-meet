@@ -97,9 +97,19 @@ ReducerRegistry.register<ITracksState>('features/base/tracks', (state = [], acti
         let withoutTrackStub = state;
 
         if (action.track.local) {
+            // For local tracks, filter out existing local tracks with the same media type.
             withoutTrackStub
                 = state.filter(
                     (t: ITrack) => !t.local || t.mediaType !== action.track.mediaType);
+        } else {
+            // For remote tracks, filter out existing remote tracks from the same participant
+            // with the same media type. This prevents duplicate audio playback that can occur
+            // on iOS when track events fire multiple times due to timing issues.
+            withoutTrackStub
+                = state.filter(
+                    (t: ITrack) => t.local
+                        || t.participantId !== action.track.participantId
+                        || t.mediaType !== action.track.mediaType);
         }
 
         return [ ...withoutTrackStub, action.track ];
