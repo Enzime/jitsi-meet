@@ -35,7 +35,8 @@ import {
     getLocalTrack,
     getLocalTracks,
     getLocalVideoTrack,
-    getTrackByJitsiTrack
+    getTrackByJitsiTrack,
+    getTrackByMediaTypeAndParticipant
 } from './functions';
 import logger from './logger';
 import { ITrack, ITrackOptions } from './types';
@@ -386,6 +387,19 @@ export function trackAdded(track: any) {
             ? MEDIA_TYPE.SCREENSHARE
             : track.getType();
         let isReceivingData, noDataFromSourceNotificationInfo, participantId;
+
+        // For remote tracks, remove any existing track for the same participant and media type
+        // to prevent duplicate audio/video playback (e.g. during P2P↔JVB transitions).
+        if (!local) {
+            const remoteParticipantId = track.getParticipantId();
+            const existingTrack = getTrackByMediaTypeAndParticipant(
+                getState()['features/base/tracks'], mediaType, remoteParticipantId);
+
+            if (existingTrack && existingTrack.jitsiTrack !== track) {
+                logger.warn(`Replacing existing ${mediaType} track for remote participant ${remoteParticipantId}`);
+                dispatch(trackRemoved(existingTrack.jitsiTrack));
+            }
+        }
 
         if (local) {
             // Reset the no data from src notification state when we change the track, as it's context is set

@@ -100,6 +100,14 @@ ReducerRegistry.register<ITracksState>('features/base/tracks', (state = [], acti
             withoutTrackStub
                 = state.filter(
                     (t: ITrack) => !t.local || t.mediaType !== action.track.mediaType);
+        } else if (action.track.participantId) {
+            // For remote tracks, remove any existing track for the same participant and media type
+            // to prevent duplicate audio/video playback (e.g. during P2P↔JVB transitions).
+            withoutTrackStub
+                = state.filter(
+                    (t: ITrack) => t.local
+                        || t.participantId !== action.track.participantId
+                        || t.mediaType !== action.track.mediaType);
         }
 
         return [ ...withoutTrackStub, action.track ];
